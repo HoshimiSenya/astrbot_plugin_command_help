@@ -3,7 +3,7 @@
     "description": "图片标题",
     "type": "string",
     "hint": "显示在图片顶部的大标题",
-    "default": "ATRI指令大全"
+    "default": "指令总览"
   },
   "include_builtin": {
     "description": "包含 AstrBot 内置指令",
@@ -42,7 +42,7 @@
           "plugin": {
             "description": "插件",
             "type": "string",
-            "hint": "插件显示名或目录名，例如「ATRI指令大全」或「astrbot_plugin_atri_command_help」；* 表示所有插件",
+            "hint": "插件显示名或目录名，例如「签到系统」或「astrbot_plugin_demo_signin」；* 表示所有插件",
             "default": ""
           },
           "commands": {

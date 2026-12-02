@@ -1,8 +1,8 @@
-"""AstrBot ATRI 指令大全插件（astrbot_plugin_atri_command_help）.
+"""AstrBot 指令大全插件（astrbot_plugin_command_help）.
 
 本项目基于 AcceleratorYue 的 astrbot_plugin_command_help 修改而来，
-沿用上游的指令采集、Pillow 本地渲染与缓存机制，并加入 ATRI 主题底图、
-按身份过滤管理指令、隐藏规则等改动。
+沿用上游的指令采集与 Pillow 本地渲染机制，并加入底图、按身份过滤管理指令、
+隐藏规则、内容级缓存等改动。
 
 只提供一个指令，用于把「当前已加载的所有插件」的指令汇总成一张图片发出去。
 
@@ -16,7 +16,7 @@
 4. 图片写到 AstrBot 的临时目录，并自动清理旧文件，不会越攒越多。
 
 上游：https://github.com/AcceleratorYue/astrbot_plugin_command_help
-版本：1.2.0
+版本：1.3.0
 许可证：MIT
 """
 
@@ -47,18 +47,19 @@ except Exception:  # pragma: no cover - 仅在 Pillow 缺失时触发
     PIL_AVAILABLE = False
 
 
-PLUGIN_VERSION = "1.2.0"
-LOG_PREFIX = "[ATRI指令大全]"
+PLUGIN_VERSION = "1.3.0"
+LOG_PREFIX = "[指令大全]"
 
-# 临时图片文件名前缀。与上游的 command_help_ 区分开，避免两个插件互相清理旧图。
-TEMP_FILE_PREFIX = "atri_command_help"
+# 临时图片文件名前缀。刻意不用 command_help_ 开头：上游清理时按
+# command_help_*.png 做 glob，会被一并删掉。
+TEMP_FILE_PREFIX = "command_help2"
 
 # 指令名 / 别名。只注册这一个指令；别名让「/帮助」这种直觉用法也能用。
 COMMAND_NAMES = ("指令大全",)
 COMMAND_ALIASES = ("帮助", "指令帮助", "指令列表")
 
 DEFAULT_OPTIONS: dict[str, Any] = {
-    "title": "ATRI指令大全",
+    "title": "指令总览",
     "include_builtin": True,
     "include_admin_only": True,
     "show_aliases": True,
@@ -126,7 +127,7 @@ class PluginSection:
 class RenderOptions:
     """一次渲染所需的全部选项。"""
 
-    title: str = "ATRI指令大全"
+    title: str = "指令总览"
     columns: int = 2
     show_aliases: bool = True
     command_prefix: str = "/"
@@ -824,10 +825,10 @@ def filter_sections(
 # 但「指令大全」没必要出现在自己生成的指令大全里，所以固定摘掉；
 # 上游同名插件（若与本插件共存）也一并摘掉，免得又冒出一张同款卡片。
 _SELF_DIR_NAMES = {
-    "astrbot_plugin_atri_command_help",
     "astrbot_plugin_command_help",
+    "astrbot_plugin_atri_command_help",
 }
-_SELF_DISPLAY_NAMES = {"atri指令大全", "指令大全"}
+_SELF_DISPLAY_NAMES = {"指令大全", "atri指令大全"}
 
 
 def _is_self_section(section: PluginSection) -> bool:
@@ -1050,7 +1051,7 @@ async def collect_command_sections(
 def sections_to_text(sections: list[PluginSection], prefix: str = "/") -> str:
     """Pillow 不可用时的纯文本兜底输出。"""
 
-    lines: list[str] = ["ATRI指令大全（图片渲染不可用，已降级为文本）", ""]
+    lines: list[str] = ["指令总览（图片渲染不可用，已降级为文本）", ""]
     for section in sections:
         lines.append(f"【{section.display_name}】")
         for entry in section.entries:
@@ -1078,11 +1079,17 @@ LEGEND_Y = HEADER_H - 36
 CARDS_TOP = LEGEND_Y + LEGEND_H + 22
 CARD_PAD = 22
 CARD_RADIUS = 16
-FOOTER_H = 50
+# 卡片投影相对卡片本体向右 / 向下的溢出量。布局时要把这段算进边距，
+# 否则投影会顶出画布，导致右、下留白比左、上更窄。
+CARD_SHADOW_DX = 2
+CARD_SHADOW_DY = 4
+# 字体 getbbox 的 top 与真实墨迹首行之间通常还差 1px（抗锯齿边缘），
+# 绘制标题时补掉这 1px，让上边距与左、右边距严格相等。
+_INK_TOP_COMPENSATION = 1
 
 BG = "#edf1f7"
-# 模块背景不透明度：204 / 255 ≈ 80%，即 20% 透明。
-CARD_ALPHA = 204
+# 模块背景不透明度：217 / 255 ≈ 85%，即 15% 透明。
+CARD_ALPHA = 217
 INK = "#1f2937"
 INK_SOFT = "#3f4a58"
 MUTED = "#5b6675"
@@ -1090,7 +1097,7 @@ MUTED_LIGHT = "#8a94a3"
 LINE = "#e2e8f0"
 
 # 底图：与 main.py 放在同一目录；找不到时退回纯色背景。
-BACKGROUND_IMAGE_NAME = "ATRI.jpeg"
+BACKGROUND_IMAGE_NAME = "background.jpeg"
 # 竖向裁剪锚点（0 = 顶部，1 = 底部）。略高于中心，避免短图把人物头部裁掉。
 BACKGROUND_ANCHOR_Y = 0.30
 
@@ -1729,16 +1736,24 @@ def _replay_ops(draw, x0: int, y0: int, ops: list[tuple]) -> None:
 
 
 def _draw_card_shell(draw, x: int, y: int, w: int, h: int, accent: str) -> None:
+    # 统一用「右下边界不含」的矩形（x+w-1 / y+h-1），这样卡片实际占用的
+    # 像素宽度正好是 w、高度正好是 h，四边留白才能和 MARGIN_X 严格对上。
+    right, bottom = x + w - 1, y + h - 1
     draw.rounded_rectangle(
-        [x + 1, y + 3, x + w + 2, y + h + 4],
+        [
+            x + CARD_SHADOW_DX,
+            y + CARD_SHADOW_DY,
+            right + CARD_SHADOW_DX,
+            bottom + CARD_SHADOW_DY,
+        ],
         radius=CARD_RADIUS,
         fill=(120, 140, 165, 70),
     )
     draw.rounded_rectangle(
-        [x, y, x + w, y + h], radius=CARD_RADIUS, fill=accent
+        [x, y, right, bottom], radius=CARD_RADIUS, fill=accent
     )
     draw.rounded_rectangle(
-        [x + 2, y + CARD_PAD - 8, x + w - 2, y + h - 2],
+        [x + 2, y + CARD_PAD - 8, right - 2, bottom - 2],
         radius=CARD_RADIUS - 3,
         fill=(255, 255, 255, CARD_ALPHA),
     )
@@ -1774,18 +1789,24 @@ def _make_background(width: int, height: int) -> Image.Image:
         return canvas
 
 
-def _draw_header(draw, opts: RenderOptions, fonts: _FontSet, on_image: bool = False) -> None:
+def _draw_header(draw, opts: RenderOptions, fonts: _FontSet) -> None:
+    # 字体墨迹相对绘制原点存在内边距（本例实测 2px），直接画会让上、左留白
+    # 比 MARGIN_X 更大。用 getbbox 得到墨迹偏移再回补，保证标题可见边缘
+    # 正好落在 MARGIN_X 上。
+    box = fonts.title.getbbox(opts.title)
     draw.text(
-        (MARGIN_X, 34),
+        (MARGIN_X - box[0], MARGIN_X - box[1] - _INK_TOP_COMPENSATION),
         opts.title,
         font=fonts.title,
-        fill="#ffffff" if on_image else INK,
+        fill=INK,
     )
 
 
 def _draw_legend_background(draw) -> None:
+    # 右边界用 -1，因为 rounded_rectangle 的右下端点是包含在内的；
+    # 这样图例条右侧留白才和左侧一样正好是 MARGIN_X。
     x1 = MARGIN_X
-    x2 = CANVAS_W - MARGIN_X
+    x2 = CANVAS_W - MARGIN_X - 1
     draw.rounded_rectangle(
         [x1, LEGEND_Y, x2, LEGEND_Y + LEGEND_H],
         radius=14,
@@ -1812,25 +1833,6 @@ def _draw_legend_text(draw, opts: RenderOptions, fonts: _FontSet) -> None:
     )
 
 
-def _footer_text(opts: RenderOptions) -> str:
-    return f"共 {opts.plugin_count} 个插件 · {opts.command_count} 条指令"
-
-
-_FOOTER_MAX_W = CANVAS_W - MARGIN_X * 2 - 44
-
-
-def _draw_footer_text(
-    draw, opts: RenderOptions, fonts: _FontSet, total_h: int
-) -> None:
-    draw.text(
-        (CANVAS_W // 2, total_h - MARGIN_X - 10),
-        _ellipsize(_footer_text(opts), fonts.desc, _FOOTER_MAX_W),
-        font=fonts.desc,
-        fill=MUTED,
-        anchor="mm",
-    )
-
-
 def render_command_image(
     sections: list[PluginSection],
     options: RenderOptions,
@@ -1845,7 +1847,10 @@ def render_command_image(
 
     fonts = _FontSet()
     columns = max(1, min(3, int(options.columns or 2)))
-    col_w = (CANVAS_W - MARGIN_X * 2 - COL_GAP * (columns - 1)) // columns
+    # 最右一列还要让出卡片投影的横向溢出，否则投影会贴到画布右边缘。
+    col_w = (
+        CANVAS_W - MARGIN_X * 2 - CARD_SHADOW_DX - COL_GAP * (columns - 1)
+    ) // columns
 
     # 第一遍：算出每张卡片的绘制指令与高度。
     cards: list[tuple[PluginSection, str, _CardCanvas, int]] = []
@@ -1871,12 +1876,13 @@ def render_command_image(
         placements[column_of[index]].append(card)
 
     content_h = max(heights) if heights else 0
-    total_h = CARDS_TOP + content_h + FOOTER_H + MARGIN_X
-
-    on_image = _background_source() is not None
+    # 底部不再有统计小字：画布高度 = 顶部留白 + 内容 + 底部留白。
+    # 底部留白同样取 MARGIN_X，并额外扣掉最后一张卡片的投影下溢，
+    # 使四边「可见边缘」到画布边界的距离一致。
+    total_h = CARDS_TOP + content_h - CARD_GAP_Y + CARD_SHADOW_DY + MARGIN_X
 
     # 先在半透明图层上画卡片 / 图例，再与底图合成，
-    # 这样背景只透出 20%，文字和指令胶囊仍然是清晰的。
+    # 这样背景只透出 15%，文字和指令胶囊仍然是清晰的。
     base = _make_background(CANVAS_W, total_h).convert("RGBA")
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
     overlay_draw = ImageDraw.Draw(overlay)
@@ -1890,7 +1896,7 @@ def render_command_image(
 
     img = Image.alpha_composite(base, overlay).convert("RGB")
     draw = ImageDraw.Draw(img)
-    _draw_header(draw, options, fonts, on_image=on_image)
+    _draw_header(draw, options, fonts)
     _draw_legend_text(draw, options, fonts)
 
     for col_index in range(columns):
@@ -1900,8 +1906,6 @@ def render_command_image(
             _replay_ops(draw, x, y, canvas.back_ops)
             _replay_ops(draw, x, y, canvas.ops)
             y += card_h + CARD_GAP_Y
-
-    _draw_footer_text(draw, options, fonts, total_h)
 
     if output_path is None:
         output_path = _temp_image_path()
@@ -1922,7 +1926,7 @@ def _temp_image_path() -> Path:
     except Exception:
         import tempfile
 
-        base = Path(tempfile.gettempdir()) / "astrbot_atri_command_help"
+        base = Path(tempfile.gettempdir()) / "astrbot_command_help"
     base.mkdir(parents=True, exist_ok=True)
     return base / f"{TEMP_FILE_PREFIX}_{int(time.time())}_{uuid.uuid4().hex[:8]}.png"
 
@@ -2063,7 +2067,7 @@ class CommandHelpPlugin(Star):
             )
             if not sections:
                 yield event.plain_result(
-                    "暂时没有可展示的指令（已排除「ATRI指令大全」自身，"
+                    "暂时没有可展示的指令（已排除「指令大全」自身，"
                     "并按当前身份、内置指令开关与隐藏规则过滤）。"
                 )
                 return
@@ -2113,8 +2117,8 @@ class CommandHelpPlugin(Star):
 
             yield event.image_result(str(image_path))
         except Exception as exc:  # pragma: no cover - 兜底防炸
-            logger.exception(f"{LOG_PREFIX} 生成 ATRI 指令大全图片失败：{exc}")
-            yield event.plain_result(f"生成 ATRI 指令大全图片失败：{exc}")
+            logger.exception(f"{LOG_PREFIX} 生成指令总览图片失败：{exc}")
+            yield event.plain_result(f"生成指令总览图片失败：{exc}")
 
     async def terminate(self) -> None:
         """插件卸载时清理缓存文件。"""
