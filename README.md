@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="logo.png" width="120" alt="指令大全 Logo">
+<img src="https://cdn.jsdelivr.net/gh/HoshimiSenya/astrbot_plugin_command_help@main/logo.png" width="120" alt="指令大全 Logo">
 
 # 指令大全
 
@@ -17,7 +17,7 @@
 
 <div align="center">
 
-<img src="docs/preview.jpg" alt="效果预览">
+<img src="https://cdn.jsdelivr.net/gh/HoshimiSenya/astrbot_plugin_command_help@main/docs/preview.jpg" alt="效果预览">
 
 </div>
 
